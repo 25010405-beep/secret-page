@@ -15,6 +15,8 @@
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
     <!-- Tone.js -->
     <script src="https://cdnjs.cloudflare.com/ajax/libs/tone/14.8.49/Tone.js"></script>
+    <!-- jsQR（iPhone Safariを含む全ブラウザ対応のQRコード解析ライブラリ） -->
+    <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.min.js"></script>
 
     <script>
         tailwind.config = {
@@ -722,397 +724,343 @@
 
     <script>
         // ----------------------------------------------------------------
-        // アプリ状態管理（localStorageでブラウザに保存・初期スタンプは0回）
+        // アプリ状態管理 & ローカルストレージ永続化
         // ----------------------------------------------------------------
-        const STORAGE_KEY = 'atariya_app_state_v7_strict_daily';
-        // 店員専用パスコード一覧（大文字小文字無視・前後空白除去で判定）
+        const STORAGE_KEY = 'atariya_official_app_v3';
         const VALID_STAFF_PASSCODES = ['2828', '1950', 'ATARIYA'];
 
         const defaultState = {
-            stamps: 0,               // 現在のカード内の来店回数 (0〜10)
-            totalLifetime: 0,        // 累計ご来店回数
-            cardSheet: 1,            // スタンプ帳の枚数（ランク）
-            lastStampDate: null,     // 最終来店スタンプ押印日 (YYYY-MM-DD) ※1日1回厳格制限用
-            stampHistory: [],        // 押印履歴ログ [{ date: 'YYYY-MM-DD', time: 'HH:MM', method: 'QRコード' | '店員コード' }]
-            lastOmikujiDate: null,   // 最後におみくじを引いた日 (YYYY-MM-DD)
-            lastOmikujiResult: null, // その日の結果
+            stamps: 0,
+            cardSheet: 1,
+            totalLifetime: 0,
+            lastStampDate: null,
+            stampHistory: [],
+            lastOmikujiDate: null,
+            lastOmikujiResult: null,
             soundEnabled: true,
             coupons: [
                 {
                     id: 'welcome-coupon',
-                    title: '【初回特典】元祖大判焼 1個10円引き券',
-                    desc: 'アプリご利用ありがとうございますポン！1個100円→90円になります。',
-                    expires: '無期限（お一人様1回限り）',
+                    title: '【初回登録特典】大判焼 1個10円引き券',
+                    desc: '店頭でお会計時にこの画面をご提示ください（100円→90円になりますポン！）',
+                    expires: '無期限（1回限り）',
                     used: false
                 }
             ]
         };
 
-        let appState = loadState();
-
         function loadState() {
             try {
                 const raw = localStorage.getItem(STORAGE_KEY);
-                if (raw) {
-                    const parsed = JSON.parse(raw);
-                    return {
-                        ...defaultState,
-                        ...parsed,
-                        stampHistory: Array.isArray(parsed.stampHistory) ? parsed.stampHistory : []
-                    };
-                }
+                if (!raw) return JSON.parse(JSON.stringify(defaultState));
+                const parsed = JSON.parse(raw);
+                return Object.assign({}, JSON.parse(JSON.stringify(defaultState)), parsed);
             } catch (e) {
-                console.warn('保存データの読み込みに失敗しました:', e);
+                return JSON.parse(JSON.stringify(defaultState));
             }
-            return JSON.parse(JSON.stringify(defaultState));
         }
+
+        let appState = loadState();
 
         function saveState() {
             try {
                 localStorage.setItem(STORAGE_KEY, JSON.stringify(appState));
-            } catch (e) {
-                console.warn('データの保存に失敗しました:', e);
-            }
-        }
-
-        // ----------------------------------------------------------------
-        // 日付ユーティリティ（ローカルタイムゾーン基準の YYYY-MM-DD）
-        // ----------------------------------------------------------------
-        function getTodayString() {
-            const d = new Date();
-            const y = d.getFullYear();
-            const m = String(d.getMonth() + 1).padStart(2, '0');
-            const day = String(d.getDate()).padStart(2, '0');
-            return `${y}-${m}-${day}`;
-        }
-
-        function getCurrentTimeString() {
-            const d = new Date();
-            const hh = String(d.getHours()).padStart(2, '0');
-            const mm = String(d.getMinutes()).padStart(2, '0');
-            return `${hh}:${mm}`;
-        }
-
-        // 本日すでにスタンプを押印済みかどうか判定（1日1回厳格制限の核）
-        function hasStampedToday() {
-            const today = getTodayString();
-            if (appState.lastStampDate === today) return true;
-            if (Array.isArray(appState.stampHistory) && appState.stampHistory.some(item => item.date === today)) {
-                return true;
-            }
-            return false;
-        }
-
-        // ----------------------------------------------------------------
-        // Tone.js / Web Audio API による和風・レトロ効果音ジェネレーター
-        // ----------------------------------------------------------------
-        let synth = null;
-        let audioCtx = null;
-
-        function playSizzleSound() {
-            try {
-                const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-                if (!AudioContextClass) return;
-                if (!audioCtx) audioCtx = new AudioContextClass();
-                if (audioCtx.state === 'suspended') audioCtx.resume();
-
-                // 鉄板に焼印を押し当てたときの「ジュッ！」という音
-                const duration = 0.28;
-                const bufferSize = audioCtx.sampleRate * duration;
-                const buffer = audioCtx.createBuffer(1, bufferSize, audioCtx.sampleRate);
-                const data = buffer.getChannelData(0);
-                for (let i = 0; i < bufferSize; i++) {
-                    data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (audioCtx.sampleRate * 0.08));
-                }
-
-                const noise = audioCtx.createBufferSource();
-                noise.buffer = buffer;
-
-                const filter = audioCtx.createBiquadFilter();
-                filter.type = 'bandpass';
-                filter.frequency.setValueAtTime(2400, audioCtx.currentTime);
-                filter.Q.setValueAtTime(1.2, audioCtx.currentTime);
-
-                const gain = audioCtx.createGain();
-                gain.gain.setValueAtTime(0.35, audioCtx.currentTime);
-                gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + duration);
-
-                noise.connect(filter);
-                filter.connect(gain);
-                gain.connect(audioCtx.destination);
-                noise.start();
             } catch (e) {}
         }
 
-        async function playSound(type) {
-            if (!appState.soundEnabled) return;
-            try {
-                if (type === 'stamp' || type === 'fanfare') {
-                    playSizzleSound();
-                }
-                if (typeof Tone !== 'undefined') {
-                    if (Tone.context.state !== 'running') {
-                        await Tone.start();
-                    }
-                    if (!synth) {
-                        synth = new Tone.PolySynth(Tone.Synth, {
-                            oscillator: { type: 'triangle' },
-                            envelope: { attack: 0.01, decay: 0.2, sustain: 0.1, release: 0.4 }
-                        }).toDestination();
-                    }
+        function getTodayString() {
+            const now = new Date();
+            const y = now.getFullYear();
+            const m = String(now.getMonth() + 1).padStart(2, '0');
+            const d = String(now.getDate()).padStart(2, '0');
+            return `${y}-${m}-${d}`;
+        }
 
-                    const now = Tone.now();
-                    if (type === 'stamp') {
-                        synth.triggerAttackRelease(['C4', 'G4'], '16n', now);
-                        synth.triggerAttackRelease(['C5', 'E5', 'G5'], '8n', now + 0.08);
-                    } else if (type === 'fanfare') {
-                        synth.triggerAttackRelease('C5', '16n', now);
-                        synth.triggerAttackRelease('E5', '16n', now + 0.1);
-                        synth.triggerAttackRelease('G5', '16n', now + 0.2);
-                        synth.triggerAttackRelease(['C6', 'E6'], '4n', now + 0.3);
-                    } else if (type === 'tanuki') {
-                        synth.triggerAttackRelease('G4', '16n', now);
-                        synth.triggerAttackRelease('C5', '8n', now + 0.07);
-                    } else if (type === 'omikuji') {
-                        synth.triggerAttackRelease('D5', '16n', now);
-                        synth.triggerAttackRelease('A4', '16n', now + 0.12);
-                        synth.triggerAttackRelease('D5', '16n', now + 0.24);
-                    } else if (type === 'error') {
-                        synth.triggerAttackRelease('A3', '16n', now);
-                        synth.triggerAttackRelease('F3', '8n', now + 0.1);
-                    }
-                }
-            } catch (e) {
-                // 音声再生エラーは無視
-            }
+        function hasStampedToday() {
+            return appState.lastStampDate === getTodayString();
+        }
+
+        function getRankName(sheet) {
+            if (sheet <= 1) return `焼きたて見習い会員（${sheet}枚目）`;
+            if (sheet === 2) return `つぶあん通会員（${sheet}枚目）`;
+            if (sheet === 3) return `銅板名人会員（${sheet}枚目）`;
+            return `あたりや名誉常連様（${sheet}枚目）`;
+        }
+
+        // ----------------------------------------------------------------
+        // 効果音（Tone.js）＆ サウンド切替
+        // ----------------------------------------------------------------
+        function updateSoundIcon() {
+            const icon = document.getElementById('sound-icon');
+            if (!icon) return;
+            icon.className = appState.soundEnabled
+                ? 'fa-solid fa-volume-high text-xs'
+                : 'fa-solid fa-volume-xmark text-xs opacity-60';
         }
 
         function toggleSound() {
             appState.soundEnabled = !appState.soundEnabled;
             saveState();
             updateSoundIcon();
-            if (appState.soundEnabled) {
-                playSound('tanuki');
-                showToast('効果音をオンにしたポン！', '音');
-            }
+            showToast(appState.soundEnabled ? '効果音をオンにしたポン！' : '効果音をオフにしたポン！', '音');
         }
 
-        function updateSoundIcon() {
-            const icon = document.getElementById('sound-icon');
-            if (!icon) return;
-            icon.className = appState.soundEnabled
-                ? 'fa-solid fa-volume-high text-xs'
-                : 'fa-solid fa-volume-xmark text-xs text-washi/50';
+        async function playSound(type) {
+            if (!appState.soundEnabled || typeof Tone === 'undefined') return;
+            try {
+                if (Tone.context.state !== 'running') {
+                    await Tone.start();
+                }
+                const synth = new Tone.Synth({
+                    oscillator: { type: 'triangle' },
+                    envelope: { attack: 0.01, decay: 0.12, sustain: 0.05, release: 0.2 }
+                }).toDestination();
+
+                const now = Tone.now();
+                if (type === 'stamp') {
+                    synth.triggerAttackRelease('C5', '16n', now);
+                    synth.triggerAttackRelease('G5', '8n', now + 0.09);
+                } else if (type === 'fanfare') {
+                    synth.triggerAttackRelease('C5', '16n', now);
+                    synth.triggerAttackRelease('E5', '16n', now + 0.08);
+                    synth.triggerAttackRelease('G5', '16n', now + 0.16);
+                    synth.triggerAttackRelease('C6', '8n', now + 0.24);
+                } else if (type === 'tanuki') {
+                    synth.triggerAttackRelease('G4', '16n', now);
+                    synth.triggerAttackRelease('C5', '16n', now + 0.07);
+                } else if (type === 'omikuji') {
+                    synth.triggerAttackRelease('E4', '16n', now);
+                    synth.triggerAttackRelease('G4', '16n', now + 0.1);
+                    synth.triggerAttackRelease('A4', '16n', now + 0.2);
+                } else if (type === 'error') {
+                    synth.triggerAttackRelease('E3', '16n', now);
+                    synth.triggerAttackRelease('C3', '8n', now + 0.1);
+                }
+            } catch (e) {}
         }
 
         // ----------------------------------------------------------------
-        // トースト通知制御
+        // トースト通知
         // ----------------------------------------------------------------
         let toastTimer = null;
 
-        function showToast(message, badgeText = '当', isAlert = false) {
+        function showToast(message, badge = '当', isWarning = false) {
             const container = document.getElementById('toast-container');
-            const boxEl = document.getElementById('toast-box');
             const msgEl = document.getElementById('toast-message');
             const badgeEl = document.getElementById('toast-badge');
-            if (!container || !msgEl || !badgeEl || !boxEl) return;
+            if (!container || !msgEl || !badgeEl) return;
 
             msgEl.textContent = message;
-            badgeEl.textContent = badgeText;
+            badgeEl.textContent = badge;
+            badgeEl.className = isWarning
+                ? 'w-8 h-8 rounded-full bg-amber-600 text-white font-serif font-bold flex items-center justify-center shrink-0 text-sm'
+                : 'w-8 h-8 rounded-full bg-aka text-white font-serif font-bold flex items-center justify-center shrink-0 text-sm';
 
-            if (isAlert) {
-                boxEl.classList.remove('bg-anko', 'border-yakiiro');
-                boxEl.classList.add('bg-aka', 'border-washi');
-                badgeEl.classList.remove('bg-aka', 'text-white');
-                badgeEl.classList.add('bg-washi', 'text-aka');
-            } else {
-                boxEl.classList.remove('bg-aka', 'border-washi');
-                boxEl.classList.add('bg-anko', 'border-yakiiro');
-                badgeEl.classList.remove('bg-washi', 'text-aka');
-                badgeEl.classList.add('bg-aka', 'text-white');
-            }
-
-            container.classList.remove('opacity-0', '-translate-y-3', 'pointer-events-none');
+            container.classList.remove('opacity-0', '-translate-y-3');
             container.classList.add('opacity-100', 'translate-y-0');
 
             if (toastTimer) clearTimeout(toastTimer);
             toastTimer = setTimeout(() => {
-                container.classList.add('opacity-0', '-translate-y-3', 'pointer-events-none');
                 container.classList.remove('opacity-100', 'translate-y-0');
-            }, 3800);
+                container.classList.add('opacity-0', '-translate-y-3');
+            }, 3400);
         }
 
         // ----------------------------------------------------------------
-        // タブ切り替えナビゲーション（4タブ）
+        // タブ切り替え制御
         // ----------------------------------------------------------------
         function switchTab(tabName) {
             document.querySelectorAll('.tab-content').forEach(sec => {
                 sec.classList.add('hidden');
             });
-
-            const target = document.getElementById('tab-' + tabName);
-            if (target) {
-                target.classList.remove('hidden');
-            }
+            const target = document.getElementById(`tab-${tabName}`);
+            if (target) target.classList.remove('hidden');
 
             document.querySelectorAll('.nav-btn').forEach(btn => {
-                if (btn.dataset.tab === tabName) {
+                const isSelected = btn.getAttribute('data-tab') === tabName;
+                if (isSelected) {
                     btn.classList.remove('text-anko/55', 'font-bold');
-                    btn.classList.add('text-aka', 'font-black', 'bg-aka/5');
+                    btn.classList.add('text-aka', 'font-black');
                 } else {
-                    btn.classList.remove('text-aka', 'font-black', 'bg-aka/5');
+                    btn.classList.remove('text-aka', 'font-black');
                     btn.classList.add('text-anko/55', 'font-bold');
                 }
             });
-
-            const mainEl = document.querySelector('main');
-            if (mainEl) mainEl.scrollTop = 0;
         }
 
         // ----------------------------------------------------------------
-        // 看板タヌキ「あたりだポン」インタラクション
+        // 看板タヌキ「あたりだポン」おしゃべり
         // ----------------------------------------------------------------
-        const tanukiQuotes = [
+        const tanukiLines = [
             '「いらっしゃいポン！今日も徳島駅前でアツアツの大判焼が焼けてるポン〜！」',
-            '「端っこまで自家製つぶあんがぎっしり詰まってるポン！火傷に注意だポン！」',
-            '「10回来店してスタンプを集めると、大判焼が1個無料になるポン！お得だポン〜！」',
-            '「来店スタンプは1日1回まで押せるポン！毎日コツコツ集めてほしいポン♪」',
-            '「1日1回の『大判焼おみくじ』もぜひ引いてみてポン！」'
+            '「端までぎっしり詰まった自家製つぶあんが自慢だポン！」',
+            '「店頭のQRコードを読み込むと、1日1回ご来店スタンプが貯まるポン！」',
+            '「10回来店で大判焼が1個無料になるポン！目指せ常連様だポン♪」',
+            '「焼きたては中のあんこがとっても熱いから、ヤケドに気をつけて食べるポン！」'
         ];
-        let quoteIndex = 0;
+        let lastTanukiIndex = 0;
 
         function petTanuki() {
-            playSound('tanuki');
-            quoteIndex = (quoteIndex + 1) % tanukiQuotes.length;
+            let idx = Math.floor(Math.random() * tanukiLines.length);
+            if (idx === lastTanukiIndex) idx = (idx + 1) % tanukiLines.length;
+            lastTanukiIndex = idx;
+
             const speechEl = document.getElementById('tanuki-speech');
-            if (speechEl) {
-                speechEl.textContent = tanukiQuotes[quoteIndex];
+            if (speechEl) speechEl.textContent = tanukiLines[idx];
+            playSound('tanuki');
+        }
+
+        // ----------------------------------------------------------------
+        // 店員専用コード入力パネル制御
+        // ----------------------------------------------------------------
+        function toggleStaffCodeSection(forceOpen = null) {
+            const panel = document.getElementById('staff-code-panel');
+            const chevron = document.getElementById('staff-code-chevron');
+            const errEl = document.getElementById('staff-code-error');
+            if (!panel) return;
+
+            const shouldOpen = forceOpen !== null ? forceOpen : panel.classList.contains('hidden');
+            if (shouldOpen) {
+                panel.classList.remove('hidden');
+                if (chevron) chevron.classList.add('rotate-180');
+            } else {
+                panel.classList.add('hidden');
+                if (chevron) chevron.classList.remove('rotate-180');
             }
-            showToast('あたりだポンが嬉しそうにしっぽを振ってるポン！', 'ポン');
+            if (errEl) errEl.classList.add('hidden');
         }
 
-        // ----------------------------------------------------------------
-        // スタンプカード機能（1日1回厳格制限・来店回数ベース）
-        // ----------------------------------------------------------------
-        function getRankName(sheet) {
-            if (sheet === 1) return '焼きたて見習い会員（1枚目）';
-            if (sheet === 2) return 'あんこ大好き常連会員（2枚目）';
-            if (sheet === 3) return '徳島駅前 大判焼通（3枚目）';
-            return `伝説のあたりや親方（${sheet}枚目）`;
+        function switchToStaffCodeFromModal() {
+            closeQrScannerModal();
+            switchTab('stamp');
+            toggleStaffCodeSection(true);
+            const input = document.getElementById('staff-passcode-input');
+            if (input && !input.disabled) {
+                setTimeout(() => input.focus(), 100);
+            }
         }
 
-        /**
-         * 来店スタンプを1回押印する共通関数（全ルートで必ずここを通過）
-         * @param {string} methodLabel - '店頭QRコード' または '店員専用コード'
-         * @param {string|null} customToastMessage - 任意の完了メッセージ
-         * @returns {boolean} 押印成功なら true、同日重複ブロック時は false
-         */
-        function tryAddDailyVisitStamp(methodLabel = '店頭QRコード', customToastMessage = null) {
-            // 【厳格チェック】本日すでに押印済みの場合は絶対にブロック
+        function submitStaffPasscode() {
             if (hasStampedToday()) {
                 playSound('error');
                 showToast('本日の来店スタンプは押印済みです！また明日お待ちしてるポン！', '済', true);
+                return;
+            }
+
+            const input = document.getElementById('staff-passcode-input');
+            const errEl = document.getElementById('staff-code-error');
+            if (!input) return;
+
+            const entered = input.value.trim().toUpperCase();
+            if (VALID_STAFF_PASSCODES.includes(entered)) {
+                if (errEl) errEl.classList.add('hidden');
+                input.value = '';
+                tryAddDailyVisitStamp('店員専用コード入力', '店員確認完了！本日の来店スタンプを押印したポン！');
+            } else {
+                if (errEl) errEl.classList.remove('hidden');
+                playSound('error');
+            }
+        }
+
+        // ----------------------------------------------------------------
+        // 1日1回 来店スタンプ押印処理（QR・URL・店員コード共通）
+        // ----------------------------------------------------------------
+        function tryAddDailyVisitStamp(methodLabel, customToastMsg = null) {
+            const today = getTodayString();
+
+            if (appState.lastStampDate === today) {
+                playSound('error');
+                showToast('本日の来店スタンプはすでに押印済みです（1日1回まで）！また明日お待ちしてるポン！', '済', true);
                 renderAll(false);
                 return false;
             }
 
-            const today = getTodayString();
-            const nowTime = getCurrentTimeString();
-
-            // 当日の押印日付と履歴を即座に記録
             appState.lastStampDate = today;
-            appState.stampHistory.unshift({
-                date: today,
-                time: nowTime,
-                method: methodLabel
-            });
-
             appState.stamps += 1;
             appState.totalLifetime += 1;
 
-            const currentCount = appState.stamps;
+            const now = new Date();
+            const timeStr = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+            appState.stampHistory.unshift({
+                date: today,
+                time: timeStr,
+                method: methodLabel,
+                count: appState.totalLifetime
+            });
+            if (appState.stampHistory.length > 10) {
+                appState.stampHistory = appState.stampHistory.slice(0, 10);
+            }
 
-            if (currentCount === 5) {
-                playSound('fanfare');
+            let rewardMessage = null;
+            if (appState.stamps === 5) {
                 appState.coupons.unshift({
-                    id: 'coupon-' + Date.now(),
-                    title: '【5回来店特典】大判焼 1個10円引き券',
+                    id: 'stamp5-' + Date.now(),
+                    title: '【5回来店達成】大判焼 1個10円引き券',
                     desc: '5回目のご来店ありがとうございますポン！お会計時にご提示ください。',
                     expires: '発行から30日間有効',
                     used: false
                 });
-                showToast('🎉 5回来店達成！「1個10円引きクーポン」を獲得したポン！', '祝');
-            } else if (currentCount >= 10) {
-                playSound('fanfare');
+                rewardMessage = '🎉 5回来店達成！1個10円引きクーポンを獲得したポン！';
+            } else if (appState.stamps >= 10) {
                 appState.coupons.unshift({
-                    id: 'coupon-' + Date.now(),
-                    title: '【10回来店達成】元祖大判焼 1個無料券！',
-                    desc: '10回来店満タン達成おめでとうございますポン！焼きたて1個プレゼント！',
-                    expires: '発行から60日間有効',
+                    id: 'stamp10-' + Date.now(),
+                    title: '【10回来店満タン】大判焼 1個無料券',
+                    desc: 'スタンプ満タン達成ポン！大判焼1個と交換できます。',
+                    expires: '発行から30日間有効',
                     used: false
                 });
-                showToast('🎊 10回来店達成！「大判焼1個無料券」を獲得！次のカードへ進むポン！', '大当');
-                setTimeout(() => {
-                    appState.stamps = 0;
-                    appState.cardSheet += 1;
-                    saveState();
-                    renderAll(false);
-                }, 1400);
-            } else {
-                playSound('stamp');
-                const msg = customToastMessage || `${methodLabel}で来店スタンプを押印したポン！（現在 ${currentCount} / 10回）`;
-                showToast(msg, '当');
+                rewardMessage = '🎊 10回満タン達成！大判焼1個無料クーポンを獲得したポン！';
+                appState.stamps = 0;
+                appState.cardSheet += 1;
             }
 
             saveState();
             renderAll(true);
+
+            if (rewardMessage) {
+                playSound('fanfare');
+                showToast(rewardMessage, '大当');
+            } else {
+                playSound('stamp');
+                showToast(customToastMsg || `来店スタンプ（${appState.totalLifetime}回目）を押印したポン！`, '当');
+            }
             return true;
         }
 
+        // ----------------------------------------------------------------
+        // スタンプグリッド・履歴描画
+        // ----------------------------------------------------------------
         function renderStampGrid(animateLatest = false) {
             const grid = document.getElementById('stamp-grid');
             if (!grid) return;
-            grid.innerHTML = '';
 
+            let html = '';
             for (let i = 1; i <= 10; i++) {
                 const isStamped = i <= appState.stamps;
+                const isLatest = animateLatest && i === appState.stamps;
                 const isMilestone5 = i === 5;
                 const isMilestone10 = i === 10;
 
-                const cell = document.createElement('div');
-                cell.className = 'aspect-square rounded-full flex flex-col items-center justify-center relative border-2 transition-all ' +
-                    (isStamped
-                        ? 'oobanyaki-crust border-anko text-anko shadow-sm'
-                        : 'bg-washi border-dashed border-anko/30 text-anko/40');
-
                 if (isStamped) {
-                    const animClass = (animateLatest && i === appState.stamps) ? 'animate-stamp' : '';
                     const markChar = isMilestone10 ? '大当' : '当';
-                    cell.innerHTML = `
-                        <svg viewBox="0 0 80 80" class="w-full h-full ${animClass}">
-                            <circle cx="40" cy="40" r="34" fill="none" stroke="#8C4A19" stroke-width="1.5" stroke-dasharray="3 2" opacity="0.7"/>
-                            <circle cx="40" cy="37" r="19" fill="rgba(200, 62, 55, 0.08)" stroke="#C83E2B" stroke-width="2.2"/>
-                            <text x="40" y="${isMilestone10 ? '42' : '44'}" font-family="serif" font-size="${isMilestone10 ? '14' : '19'}" font-weight="900" fill="#C83E2B" text-anchor="middle">${markChar}</text>
-                            <text x="40" y="68" font-size="9" font-weight="900" fill="#4A2511" text-anchor="middle">${i}回目</text>
-                        </svg>
+                    html += `
+                        <div class="aspect-square rounded-full oobanyaki-crust border-2 border-anko shadow-inner flex flex-col items-center justify-center relative ${isLatest ? 'animate-stamp' : ''}">
+                            <div class="w-[82%] h-[82%] rounded-full border border-dashed border-koge/70 flex items-center justify-center">
+                                <span class="font-serif font-black ${isMilestone10 ? 'text-xs' : 'text-base'} text-aka leading-none drop-shadow-sm">${markChar}</span>
+                            </div>
+                        </div>
                     `;
                 } else {
-                    let badgeHtml = '';
-                    if (isMilestone5) {
-                        badgeHtml = '<span class="text-[8px] font-black text-koge bg-yakiiro/25 px-1.5 rounded-full mt-0.5">10円引</span>';
-                    } else if (isMilestone10) {
-                        badgeHtml = '<span class="text-[8px] font-black text-white bg-aka px-1.5 rounded-full mt-0.5">1個無料</span>';
-                    }
-                    cell.innerHTML = `
-                        <div class="w-full h-full rounded-full flex flex-col items-center justify-center p-1">
-                            <span class="font-serif font-bold text-xs text-anko/50">${i}</span>
-                            ${badgeHtml}
+                    html += `
+                        <div class="aspect-square rounded-full bg-washi border-2 border-dashed border-anko/35 flex flex-col items-center justify-center relative">
+                            <span class="text-xs font-black text-anko/45">${i}</span>
+                            ${isMilestone5 ? '<span class="text-[8px] font-black bg-yakiiro/30 text-koge px-1 rounded mt-0.5 leading-tight">10円引</span>' : ''}
+                            ${isMilestone10 ? '<span class="text-[8px] font-black bg-aka text-white px-1 rounded mt-0.5 leading-tight">1個無料</span>' : ''}
                         </div>
                     `;
                 }
-
-                grid.appendChild(cell);
             }
+            grid.innerHTML = html;
         }
 
         function renderStampHistory() {
@@ -1124,97 +1072,49 @@
                 return;
             }
 
-            const recent = appState.stampHistory.slice(0, 5);
-            listEl.innerHTML = recent.map(item => `
-                <div class="flex items-center justify-between bg-washi px-2.5 py-1.5 rounded-lg border border-anko/10">
-                    <span class="font-bold text-anko">${item.date} ${item.time || ''}</span>
-                    <span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-yakiiro/20 text-koge">${item.method}</span>
+            listEl.innerHTML = appState.stampHistory.slice(0, 5).map(item => `
+                <div class="flex items-center justify-between bg-washi px-3 py-1.5 rounded-xl border border-anko/10">
+                    <div class="flex items-center gap-2">
+                        <span class="w-5 h-5 rounded-full bg-aka text-white font-serif font-bold text-[10px] flex items-center justify-center shrink-0">当</span>
+                        <div>
+                            <span class="font-bold text-anko">${item.date} ${item.time}</span>
+                            <span class="text-[10px] text-anko/60 ml-1">(${item.method})</span>
+                        </div>
+                    </div>
+                    <span class="font-black text-koge">累計 ${item.count}回目</span>
                 </div>
             `).join('');
         }
 
         // ----------------------------------------------------------------
-        // 店員さん専用コード入力機能（QR読み取り失敗時の代替手段）
-        // ----------------------------------------------------------------
-        function toggleStaffCodeSection(forceOpen = null) {
-            const panel = document.getElementById('staff-code-panel');
-            const chevron = document.getElementById('staff-code-chevron');
-            const errorEl = document.getElementById('staff-code-error');
-            if (!panel) return;
-
-            const shouldOpen = forceOpen !== null ? forceOpen : panel.classList.contains('hidden');
-            if (shouldOpen) {
-                panel.classList.remove('hidden');
-                if (chevron) chevron.classList.add('rotate-180');
-            } else {
-                panel.classList.add('hidden');
-                if (chevron) chevron.classList.remove('rotate-180');
-            }
-            if (errorEl) errorEl.classList.add('hidden');
-        }
-
-        function switchToStaffCodeFromModal() {
-            closeQrScannerModal();
-            switchTab('stamp');
-            toggleStaffCodeSection(true);
-            setTimeout(() => {
-                const input = document.getElementById('staff-passcode-input');
-                if (input && !input.disabled) input.focus();
-            }, 150);
-        }
-
-        function submitStaffPasscode() {
-            // 1日1回制限を最優先チェック
-            if (hasStampedToday()) {
-                playSound('error');
-                showToast('本日の来店スタンプは押印済みです！また明日お待ちしてるポン！', '済', true);
-                return;
-            }
-
-            const input = document.getElementById('staff-passcode-input');
-            const errorEl = document.getElementById('staff-code-error');
-            if (!input) return;
-
-            const entered = input.value.trim().toUpperCase();
-            if (!entered || !VALID_STAFF_PASSCODES.includes(entered)) {
-                playSound('error');
-                if (errorEl) errorEl.classList.remove('hidden');
-                showToast('店員専用コードが違います。店員にご確認くださいポン！', '誤', true);
-                return;
-            }
-
-            // 正しい店員専用コードの場合
-            if (errorEl) errorEl.classList.add('hidden');
-            input.value = '';
-            tryAddDailyVisitStamp('店員専用コード', '店員専用コードを確認しました！本日の来店スタンプを押印したポン！');
-        }
-
-        // ----------------------------------------------------------------
-        // 仕組みA: スマホ標準カメラからのQR読み込み（URLパラメータ自動押印）
+        // 仕組みA: URLパラメータ (?stamp=1 / ?checkin=atariya) による自動押印
         // ----------------------------------------------------------------
         function checkUrlAutoStamp() {
-            const url = new URL(window.location.href);
-            const stampParam = url.searchParams.get('stamp');
-            const checkinParam = url.searchParams.get('checkin');
+            try {
+                const url = new URL(window.location.href);
+                const stampParam = url.searchParams.get('stamp');
+                const checkinParam = url.searchParams.get('checkin');
 
-            if (stampParam === '1' || checkinParam === 'atariya') {
-                // URLパラメータを削除して再読み込みによる二重実行を防止
-                url.searchParams.delete('stamp');
-                url.searchParams.delete('checkin');
-                window.history.replaceState({}, document.title, url.pathname + url.search + url.hash);
+                if (stampParam === '1' || checkinParam === 'atariya') {
+                    url.searchParams.delete('stamp');
+                    url.searchParams.delete('checkin');
+                    window.history.replaceState({}, document.title, url.pathname + url.search + url.hash);
 
-                switchTab('stamp');
-                setTimeout(() => {
-                    tryAddDailyVisitStamp('店頭QRコード', '店頭QRコードを読み込みました！本日の来店スタンプを押印したポン！');
-                }, 300);
-            }
+                    switchTab('stamp');
+                    setTimeout(() => {
+                        tryAddDailyVisitStamp('店頭QRコード読込', 'QRコードを読み取りました！本日の来店スタンプを押印したポン！');
+                    }, 350);
+                }
+            } catch (e) {}
         }
 
         // ----------------------------------------------------------------
-        // 仕組みB: アプリ内カメラ起動によるQRコード自動読み取り
+        // 仕組みB: アプリ内カメラ起動によるQRコード自動読み取り（全スマホ・全ブラウザ対応）
         // ----------------------------------------------------------------
         let qrVideoStream = null;
         let qrScanInterval = null;
+        let qrCanvas = null;
+        let qrCanvasCtx = null;
         let isQrProcessing = false;
 
         function handleHomeQrQuickAction() {
@@ -1225,6 +1125,18 @@
                 return;
             }
             openQrScannerModal();
+        }
+
+        function isValidAtariyaQrData(rawText) {
+            if (!rawText) return false;
+            const text = String(rawText).trim();
+            // ?stamp=1 または ?checkin=atariya を含むURL、または atariya / あたりや の合言葉QRを許可
+            return (
+                text.includes('stamp=1') ||
+                text.includes('checkin=atariya') ||
+                text.toLowerCase().includes('atariya') ||
+                text.includes('あたりや')
+            );
         }
 
         async function openQrScannerModal() {
@@ -1251,6 +1163,8 @@
                     });
                     if (video) {
                         video.srcObject = qrVideoStream;
+                        video.setAttribute('playsinline', 'true');
+                        await video.play();
                         video.classList.remove('hidden');
                     }
                     if (fallback) fallback.classList.add('hidden');
@@ -1258,14 +1172,44 @@
                         statusText.textContent = 'カメラに店頭のQRコードを映すと自動で焼印が押されます（1日1回まで）';
                     }
 
-                    // BarcodeDetector対応ブラウザでの自動QR検知
-                    if ('BarcodeDetector' in window) {
+                    if (!qrCanvas) {
+                        qrCanvas = document.createElement('canvas');
+                        qrCanvasCtx = qrCanvas.getContext('2d', { willReadFrequently: true });
+                    }
+
+                    // 1) jsQRによる全機種対応スキャン（iPhone Safari・Android Chrome対応）
+                    if (typeof jsQR === 'function') {
+                        qrScanInterval = setInterval(() => {
+                            if (isQrProcessing || !video || video.readyState < 2 || !video.videoWidth) return;
+                            try {
+                                const scale = Math.min(1, 480 / video.videoWidth);
+                                const w = Math.floor(video.videoWidth * scale);
+                                const h = Math.floor(video.videoHeight * scale);
+                                qrCanvas.width = w;
+                                qrCanvas.height = h;
+                                qrCanvasCtx.drawImage(video, 0, 0, w, h);
+                                const imageData = qrCanvasCtx.getImageData(0, 0, w, h);
+                                const code = jsQR(imageData.data, w, h, { inversionAttempts: 'dontInvert' });
+
+                                if (code && code.data) {
+                                    if (isValidAtariyaQrData(code.data)) {
+                                        isQrProcessing = true;
+                                        closeQrScannerModal();
+                                        tryAddDailyVisitStamp('店頭QRコード', 'QRコードを読み取りました！本日の来店スタンプを押印したポン！');
+                                    } else if (statusText) {
+                                        statusText.textContent = '別のQRコードが映っています。あたりや店頭のQRコードを映してくださいポン！';
+                                    }
+                                }
+                            } catch (err) {}
+                        }, 300);
+                    } else if ('BarcodeDetector' in window) {
+                        // 2) 万が一CDNが読めなかった場合のフォールバック
                         const detector = new BarcodeDetector({ formats: ['qr_code'] });
                         qrScanInterval = setInterval(async () => {
                             if (isQrProcessing || !video || video.readyState < 2) return;
                             try {
                                 const barcodes = await detector.detect(video);
-                                if (barcodes && barcodes.length > 0) {
+                                if (barcodes && barcodes.length > 0 && isValidAtariyaQrData(barcodes[0].rawValue)) {
                                     isQrProcessing = true;
                                     closeQrScannerModal();
                                     tryAddDailyVisitStamp('店頭QRコード', 'QRコードを検知しました！本日の来店スタンプを押印したポン！');
@@ -1273,13 +1217,13 @@
                             } catch (err) {}
                         }, 450);
                     } else if (statusText) {
-                        statusText.textContent = '※お使いのブラウザでは自動検出に対応していません。スマホ標準カメラで店頭QRを読み取るか、下の店員専用コードをご利用ください。';
+                        statusText.textContent = 'カメラで読み取れない場合は、スマホの標準カメラアプリで店頭QRを読み取るか、下の店員専用コードをご利用ください。';
                     }
                 } catch (err) {
                     if (video) video.classList.add('hidden');
                     if (fallback) fallback.classList.remove('hidden');
                     if (statusText) {
-                        statusText.textContent = 'カメラを起動できませんでした。スマホ標準カメラで店頭QRを読み取るか、下の店員専用コードをご利用ください。';
+                        statusText.textContent = 'カメラの許可がオフになっています。設定からカメラを許可するか、下の店員専用コードをご利用ください。';
                     }
                 }
             } else {
